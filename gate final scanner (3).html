@@ -1,0 +1,1650 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Gate Scanner — Fast Entry & Cash Reconciliation</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&display=swap');
+
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: #090d16;
+      color: #f8fafc;
+      -webkit-tap-highlight-color: transparent;
+      overflow-x: hidden;
+    }
+
+    #screen-flash {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 900;
+      opacity: 0;
+    }
+
+    @keyframes flashValid {
+      0% { opacity: 0.85; background-color: #16a34a; }
+      100% { opacity: 0; background-color: #16a34a; }
+    }
+    @keyframes flashUsed {
+      0% { opacity: 0.88; background-color: #f59e0b; }
+      100% { opacity: 0; background-color: #f59e0b; }
+    }
+    @keyframes flashInvalid {
+      0% { opacity: 0.88; background-color: #ef4444; }
+      100% { opacity: 0; background-color: #ef4444; }
+    }
+
+    .flash-valid { animation: flashValid 0.75s ease-out forwards; }
+    .flash-used { animation: flashUsed 0.95s ease-out forwards; }
+    .flash-invalid { animation: flashInvalid 0.95s ease-out forwards; }
+
+    .viewfinder-frame {
+      box-shadow: 0 0 0 9999px rgba(2, 6, 23, 0.52);
+    }
+  </style>
+</head>
+<body class="min-h-screen pb-8">
+
+  <!-- Full-Screen Instant Visual Flash -->
+  <div id="screen-flash"></div>
+
+  <!-- Toast Notification Bar -->
+  <div id="toast-container" class="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[92%] max-w-md flex flex-col gap-2 pointer-events-none"></div>
+
+  <!-- Supervisor PIN Modal -->
+  <div id="pin-modal" class="hidden fixed inset-0 bg-slate-950/90 z-50 flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-sm p-5 flex flex-col gap-3.5 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h3 id="pin-modal-title" class="text-base font-extrabold text-white">Supervisor PIN Required</h3>
+        <span class="text-[11px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-sky-500/20 text-sky-300">Locked</span>
+      </div>
+      <p id="pin-modal-desc" class="text-xs text-slate-300 leading-relaxed">
+        Enter the 4-digit Supervisor PIN to authorize this action. Default setup PIN is <strong class="font-mono text-white">2026</strong>.
+      </p>
+
+      <div class="flex flex-col gap-1">
+        <label for="pin-input" class="text-[11px] font-bold uppercase tracking-wider text-slate-400">4-Digit PIN</label>
+        <input
+          type="password"
+          id="pin-input"
+          inputmode="numeric"
+          maxlength="4"
+          placeholder="••••"
+          class="w-full bg-slate-800 border border-slate-600 rounded-xl px-3 py-2.5 text-center font-mono text-xl font-black tracking-[0.4em] text-white focus:outline-none focus:border-sky-400"
+        />
+      </div>
+
+      <div id="new-pin-group" class="hidden flex-col gap-1 pt-2 border-t border-slate-800">
+        <label for="new-pin-input" class="text-[11px] font-bold uppercase tracking-wider text-sky-400">New 4-Digit PIN</label>
+        <input
+          type="password"
+          id="new-pin-input"
+          inputmode="numeric"
+          maxlength="4"
+          placeholder="New 4 digits"
+          class="w-full bg-slate-800 border border-slate-600 rounded-xl px-3 py-2.5 text-center font-mono text-lg font-black tracking-[0.35em] text-white focus:outline-none focus:border-sky-400"
+        />
+      </div>
+
+      <p id="pin-error-text" class="hidden text-xs font-bold text-rose-400"></p>
+
+      <div class="flex items-center justify-between gap-2 pt-1">
+        <button type="button" id="toggle-pin-mode-btn" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-slate-200">
+          Change PIN
+        </button>
+        <div class="flex items-center gap-2">
+          <button type="button" id="cancel-pin-btn" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-slate-200">
+            Cancel
+          </button>
+          <button type="button" id="confirm-pin-btn" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-extrabold text-white">
+            Verify
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 1. Compact Sticky Header -->
+  <header class="sticky top-0 z-40 bg-slate-900/95 backdrop-blur border-b border-slate-800 px-3.5 py-2.5">
+    <div class="max-w-2xl mx-auto flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-sky-500 to-cyan-400 text-slate-950 font-black text-sm flex items-center justify-center shrink-0">
+          QR
+        </div>
+        <div class="min-w-0">
+          <div class="flex items-center gap-2">
+            <h1 class="text-base font-black tracking-tight text-white truncate">Gate Scanner</h1>
+            <span id="header-ticket-badge" class="text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0">
+              0 tickets
+            </span>
+          </div>
+          <div class="flex items-center gap-1.5 mt-0.5">
+            <span id="sync-dot" class="w-2 h-2 rounded-full bg-slate-500 inline-block"></span>
+            <span id="sync-status-label" class="text-[11px] font-semibold text-slate-400 truncate">Offline Mode • Local Ready</span>
+          </div>
+        </div>
+      </div>
+
+      <button type="button" id="export-log-btn" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-extrabold text-slate-100 shrink-0 active:scale-95 transition">
+        Export Log (.json)
+      </button>
+    </div>
+  </header>
+
+  <main class="max-w-2xl mx-auto px-3 pt-3 flex flex-col gap-3">
+
+    <!-- 2. TOP PRIORITY: Camera QR Scanner + Instant Feedback + Manual Entry -->
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-3 flex flex-col gap-2.5 shadow-lg">
+      <!-- Primary Camera Action Buttons -->
+      <div class="flex items-center gap-2">
+        <button type="button" id="btn-start-camera" class="flex-1 py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 border border-emerald-400 text-white font-black text-sm tracking-wide shadow active:scale-[0.99] transition">
+          Start Camera
+        </button>
+        <button type="button" id="btn-stop-camera" class="hidden flex-1 py-3 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 border border-rose-400 text-white font-black text-sm tracking-wide shadow active:scale-[0.99] transition">
+          Stop Camera
+        </button>
+        <button type="button" id="btn-switch-camera" class="hidden py-3 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-bold text-xs">
+          Flip
+        </button>
+        <label class="py-3 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-bold text-xs cursor-pointer shrink-0 text-center">
+          <span>QR Photo</span>
+          <input type="file" id="qr-photo-input" accept="image/*" class="hidden" />
+        </label>
+      </div>
+
+      <!-- Compact Camera Viewport -->
+      <div class="relative bg-slate-950 border border-slate-800 rounded-xl h-52 sm:h-60 overflow-hidden flex items-center justify-center">
+        <video id="camera-video" class="hidden w-full h-full object-cover" playsinline muted></video>
+        <canvas id="qr-canvas" class="hidden"></canvas>
+
+        <div id="viewfinder-overlay" class="hidden absolute inset-0 flex items-center justify-center pointer-events-none">
+          <div class="w-40 h-40 sm:w-44 sm:h-44 border-2 border-sky-400 rounded-2xl viewfinder-frame"></div>
+          <span class="absolute bottom-2 px-2.5 py-0.5 rounded-full bg-slate-900/90 text-[11px] font-bold text-slate-200">
+            Aim QR inside frame
+          </span>
+        </div>
+
+        <div id="camera-placeholder" class="text-center px-4">
+          <p class="text-sm font-extrabold text-slate-200">Camera Standby</p>
+          <p class="text-xs text-slate-400 mt-0.5">Tap <strong class="text-emerald-400">Start Camera</strong> to scan student tickets or type a code below.</p>
+        </div>
+      </div>
+
+      <!-- High-Contrast Instant Scan Result Banner -->
+      <div id="scan-result-banner" class="rounded-xl border-2 border-slate-700 bg-slate-800/90 p-3 text-center transition-colors">
+        <div class="flex items-center justify-center gap-2 mb-1">
+          <span id="result-badge" class="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-slate-700 text-slate-200">
+            READY
+          </span>
+          <span id="result-tally-pill" class="px-2.5 py-0.5 rounded-full text-[11px] font-black bg-emerald-500/20 border border-emerald-400/50 text-emerald-300">
+            0 Entered • Total: $0.00
+          </span>
+        </div>
+        <h2 id="result-title" class="text-lg sm:text-xl font-black tracking-tight text-white">
+          SCAN NEXT TICKET
+        </h2>
+        <p id="result-detail" class="text-xs font-bold text-slate-300 mt-0.5">
+          Load a ticket registry below or join your Event Sync Room.
+        </p>
+        <div id="result-meta" class="hidden mt-2 pt-2 border-t border-white/15 grid grid-cols-3 gap-1.5 text-left text-[11px]">
+          <div class="bg-black/25 rounded-lg px-2 py-1">
+            <span class="block text-[9px] uppercase opacity-75 font-bold">Code</span>
+            <span id="meta-code" class="font-mono font-extrabold truncate block">-</span>
+          </div>
+          <div class="bg-black/25 rounded-lg px-2 py-1">
+            <span class="block text-[9px] uppercase opacity-75 font-bold">Tier & Price</span>
+            <span id="meta-tier" class="font-extrabold truncate block">-</span>
+          </div>
+          <div class="bg-black/25 rounded-lg px-2 py-1">
+            <span class="block text-[9px] uppercase opacity-75 font-bold">Checked By</span>
+            <span id="meta-staff" class="font-extrabold truncate block">-</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Compact Manual Ticket Code Entry -->
+      <form id="manual-form" class="flex items-center gap-2" autocomplete="off">
+        <input
+          type="text"
+          id="manual-code-input"
+          placeholder="Manual ticket code (e.g. EVT-2026-0001-XWG5)"
+          class="flex-1 bg-slate-800 border border-slate-600 rounded-xl px-3 py-2.5 font-mono text-xs sm:text-sm font-bold text-white uppercase placeholder:normal-case placeholder:font-sans placeholder:text-slate-400 focus:outline-none focus:border-sky-400"
+        />
+        <button type="submit" class="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-xs sm:text-sm shrink-0 active:scale-95 transition">
+          Check
+        </button>
+      </form>
+    </section>
+
+    <!-- 3. Compact 3-Column Live Counters -->
+    <section class="grid grid-cols-3 gap-2">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-center">
+        <p class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Entered</p>
+        <p id="stat-entered" class="text-2xl font-black text-emerald-400 leading-tight mt-0.5">0</p>
+        <p id="stat-total-tickets" class="text-[11px] font-semibold text-slate-400">of 0 tickets</p>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-center">
+        <p class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Remaining</p>
+        <p id="stat-remaining" class="text-2xl font-black text-amber-400 leading-tight mt-0.5">0</p>
+        <p class="text-[11px] font-semibold text-slate-400">unscanned</p>
+      </div>
+      <div class="bg-gradient-to-b from-emerald-950/60 to-slate-900 border border-emerald-500/50 rounded-xl p-2.5 text-center">
+        <p class="text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">Total Collected</p>
+        <p id="stat-total-cash" class="text-2xl font-black text-emerald-400 leading-tight mt-0.5">$0.00</p>
+        <p id="stat-max-cash" class="text-[11px] font-semibold text-slate-400">of $0.00 max</p>
+      </div>
+    </section>
+
+    <!-- 4. Cash Tally by Ticket Tier -->
+    <section id="tier-card-section" class="hidden bg-slate-900 border border-slate-800 rounded-2xl p-3">
+      <div class="flex items-center justify-between mb-2">
+        <h3 class="text-xs font-black uppercase tracking-wider text-slate-300">Cash Tally by Ticket Tier</h3>
+        <span id="tier-card-summary" class="font-mono text-[11px] font-extrabold text-emerald-400">0 Entered • $0.00</span>
+      </div>
+      <div id="tier-breakdown-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
+    </section>
+
+    <!-- 5. Cash & Entry Tally by Staff / Gate (Brandon, Nomsa, etc.) -->
+    <section id="staff-card-section" class="hidden bg-slate-900 border border-slate-800 rounded-2xl p-3">
+      <div class="flex items-center justify-between mb-2">
+        <h3 class="text-xs font-black uppercase tracking-wider text-slate-300">Cash & Entry Tally by Staff / Gate</h3>
+        <span class="text-[11px] font-bold text-slate-400">Per-Device Reconciliation</span>
+      </div>
+      <div id="staff-breakdown-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
+    </section>
+
+    <!-- 6. Multi-Device Sync & Registry Setup -->
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-3 flex flex-col gap-3">
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="text-xs font-black uppercase tracking-wider text-slate-300">Multi-Device Sync & Gate Setup</h3>
+        <span id="sweep-countdown" class="font-mono text-[11px] font-bold text-sky-400">Auto-Sweep: 10:00</span>
+      </div>
+
+      <!-- Event Sync Code + Gate/Staff Name + Join Room -->
+      <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+        <div class="sm:col-span-5">
+          <label for="sync-room-input" class="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">Event Sync Code</label>
+          <input
+            type="text"
+            id="sync-room-input"
+            placeholder="e.g. BHC-2026"
+            class="w-full bg-slate-800 border border-slate-600 rounded-xl px-3 py-2 font-mono text-xs font-extrabold text-white uppercase focus:outline-none focus:border-sky-400"
+          />
+        </div>
+        <div class="sm:col-span-4">
+          <label for="staff-name-input" class="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">Gate / Staff Name</label>
+          <input
+            type="text"
+            id="staff-name-input"
+            placeholder="e.g. Brandon"
+            class="w-full bg-slate-800 border border-slate-600 rounded-xl px-3 py-2 text-xs font-extrabold text-white focus:outline-none focus:border-sky-400"
+          />
+        </div>
+        <div class="sm:col-span-3 flex items-end">
+          <button type="button" id="join-room-btn" class="w-full py-2 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 border border-sky-400 text-white font-black text-xs active:scale-95 transition">
+            Join Room
+          </button>
+        </div>
+      </div>
+
+      <!-- Registry File Loader & PIN-Protected Admin Buttons -->
+      <div class="pt-2 border-t border-slate-800 flex flex-col gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <label class="flex-1 min-w-[160px] py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 border border-indigo-400 text-white font-extrabold text-xs text-center cursor-pointer active:scale-95 transition">
+            <span>Load / Add Registry (.json)</span>
+            <input type="file" id="registry-file-input" accept=".json,application/json" multiple class="hidden" />
+          </label>
+
+          <button type="button" id="reset-scans-btn" class="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-amber-300 font-extrabold text-xs active:scale-95 transition">
+            Reset Scan History (PIN)
+          </button>
+
+          <button type="button" id="clear-all-btn" class="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-rose-300 font-extrabold text-xs active:scale-95 transition">
+            Clear All (PIN)
+          </button>
+        </div>
+
+        <div class="bg-slate-800/80 border border-slate-700/80 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
+          <span id="loaded-files-label" class="text-slate-300 font-semibold truncate">No registry files loaded</span>
+          <span id="outbox-badge" class="font-mono text-slate-400 shrink-0">Queue: 0</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7. Compact Recent Activity Feed (Last 8 Scans / Audit Events) -->
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-3">
+      <div class="flex items-center justify-between mb-2">
+        <h3 class="text-xs font-black uppercase tracking-wider text-slate-300">Recent Activity (Last 8)</h3>
+        <label class="flex items-center gap-1.5 text-[11px] font-bold text-slate-300 cursor-pointer">
+          <input type="checkbox" id="audio-toggle" checked class="accent-sky-400 rounded" />
+          <span>Audio Beeps</span>
+        </label>
+      </div>
+      <ul id="recent-activity-list" class="flex flex-col gap-1.5">
+        <li class="text-center text-xs text-slate-500 italic py-2">No scans recorded yet.</li>
+      </ul>
+    </section>
+
+  </main>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import {
+      getFirestore,
+      doc,
+      setDoc,
+      getDocs,
+      deleteDoc,
+      onSnapshot,
+      collection
+    } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    /* =========================================================================
+       STORAGE KEYS & IN-MEMORY STATE
+       ========================================================================= */
+    const STORAGE_KEY = 'gate_scanner_hybrid_v5';
+    const PIN_KEY = 'gate_scanner_pin_v5';
+    const DEFAULT_PIN = '2026';
+
+    let state = {
+      roomCode: '',
+      staffName: 'Brandon',
+      loadedFiles: [],
+      tickets: {},      // code -> { code, tier, price, event, status: 'unused'|'used', scannedAt, scannedBy, scannedAtIso }
+      recentLogs: [],   // max 100 kept locally, last 8 displayed
+      outbox: []        // queued scans waiting for cloud flush
+    };
+
+    let firebaseReady = false;
+    let db = null;
+    let auth = null;
+    let currentUser = null;
+    let unsubTickets = null;
+    let unsubScans = null;
+    let sweepSecondsLeft = 600; // 10-minute automatic background sync sweep
+
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-gate-scanner';
+
+    /* =========================================================================
+       DOM ELEMENT REFERENCES
+       ========================================================================= */
+    const elHeaderTicketBadge = document.getElementById('header-ticket-badge');
+    const elSyncDot = document.getElementById('sync-dot');
+    const elSyncStatusLabel = document.getElementById('sync-status-label');
+    const elSweepCountdown = document.getElementById('sweep-countdown');
+
+    const elVideo = document.getElementById('camera-video');
+    const elCanvas = document.getElementById('qr-canvas');
+    const elViewfinder = document.getElementById('viewfinder-overlay');
+    const elCameraPlaceholder = document.getElementById('camera-placeholder');
+    const btnStartCamera = document.getElementById('btn-start-camera');
+    const btnStopCamera = document.getElementById('btn-stop-camera');
+    const btnSwitchCamera = document.getElementById('btn-switch-camera');
+
+    const elResultBanner = document.getElementById('scan-result-banner');
+    const elResultBadge = document.getElementById('result-badge');
+    const elResultTallyPill = document.getElementById('result-tally-pill');
+    const elResultTitle = document.getElementById('result-title');
+    const elResultDetail = document.getElementById('result-detail');
+    const elResultMeta = document.getElementById('result-meta');
+    const elMetaCode = document.getElementById('meta-code');
+    const elMetaTier = document.getElementById('meta-tier');
+    const elMetaStaff = document.getElementById('meta-staff');
+
+    const elStatEntered = document.getElementById('stat-entered');
+    const elStatTotalTickets = document.getElementById('stat-total-tickets');
+    const elStatRemaining = document.getElementById('stat-remaining');
+    const elStatTotalCash = document.getElementById('stat-total-cash');
+    const elStatMaxCash = document.getElementById('stat-max-cash');
+
+    const elTierCardSection = document.getElementById('tier-card-section');
+    const elTierCardSummary = document.getElementById('tier-card-summary');
+    const elTierBreakdownGrid = document.getElementById('tier-breakdown-grid');
+
+    const elStaffCardSection = document.getElementById('staff-card-section');
+    const elStaffBreakdownGrid = document.getElementById('staff-breakdown-grid');
+
+    const elSyncRoomInput = document.getElementById('sync-room-input');
+    const elStaffNameInput = document.getElementById('staff-name-input');
+    const elLoadedFilesLabel = document.getElementById('loaded-files-label');
+    const elOutboxBadge = document.getElementById('outbox-badge');
+    const elRecentActivityList = document.getElementById('recent-activity-list');
+
+    /* =========================================================================
+       UTILITIES: PRICE EXTRACTION, CURRENCY, ESCAPING, AUDIO & FLASH
+       ========================================================================= */
+    function escapeHTML(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function formatMoney(val) {
+      const num = Number(val) || 0;
+      return '$' + num.toFixed(2);
+    }
+
+    function extractPrice(ticketObj) {
+      if (typeof ticketObj.price === 'number' && !isNaN(ticketObj.price)) {
+        return ticketObj.price;
+      }
+      const candidates = [ticketObj.price, ticketObj.tier, ticketObj.type, ticketObj.category, ticketObj.label];
+      for (const c of candidates) {
+        if (!c) continue;
+        const match = String(c).match(/\$\s*(\d+(?:\.\d{1,2})?)/);
+        if (match) return parseFloat(match[1]);
+      }
+      const fallbackText = JSON.stringify(ticketObj);
+      const anyDollar = fallbackText.match(/\$\s*(\d+(?:\.\d{1,2})?)/);
+      if (anyDollar) return parseFloat(anyDollar[1]);
+      return 0;
+    }
+
+    function normalizeRoomCode(raw) {
+      return String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    }
+
+    function sanitizeDocId(raw) {
+      return String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '_').slice(0, 120);
+    }
+
+    function showToast(msg, type = 'info') {
+      const container = document.getElementById('toast-container');
+      const div = document.createElement('div');
+      const colors = {
+        success: 'bg-emerald-950 border-emerald-400 text-emerald-100',
+        warn: 'bg-amber-950 border-amber-400 text-amber-100',
+        error: 'bg-rose-950 border-rose-400 text-rose-100',
+        info: 'bg-slate-800 border-slate-500 text-white'
+      };
+      div.className = `px-4 py-2.5 rounded-xl border text-xs font-extrabold text-center shadow-xl transition-opacity ${colors[type] || colors.info}`;
+      div.textContent = msg;
+      container.appendChild(div);
+      setTimeout(() => {
+        div.style.opacity = '0';
+        setTimeout(() => div.remove(), 300);
+      }, 2800);
+    }
+
+    function triggerScreenFlash(type) {
+      const flash = document.getElementById('screen-flash');
+      flash.className = '';
+      void flash.offsetWidth;
+      flash.className = type === 'valid' ? 'flash-valid' : type === 'used' ? 'flash-used' : 'flash-invalid';
+    }
+
+    let audioCtx = null;
+    function unlockAudio() {
+      try {
+        if (!audioCtx) {
+          const Ctx = window.AudioContext || window.webkitAudioContext;
+          if (Ctx) audioCtx = new Ctx();
+        }
+        if (audioCtx && audioCtx.state === 'suspended') {
+          audioCtx.resume();
+        }
+      } catch (e) {}
+    }
+
+    function playTone(type) {
+      if (!document.getElementById('audio-toggle').checked) return;
+      try {
+        unlockAudio();
+        if (!audioCtx) return;
+        const now = audioCtx.currentTime;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+
+        if (type === 'valid') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(660, now);
+          osc.frequency.setValueAtTime(880, now + 0.09);
+          gain.gain.setValueAtTime(0.22, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+          osc.start(now);
+          osc.stop(now + 0.26);
+        } else if (type === 'used') {
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(420, now);
+          osc.frequency.setValueAtTime(320, now + 0.14);
+          gain.gain.setValueAtTime(0.26, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+          osc.start(now);
+          osc.stop(now + 0.35);
+        } else {
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(190, now);
+          osc.frequency.setValueAtTime(140, now + 0.16);
+          gain.gain.setValueAtTime(0.28, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+          osc.start(now);
+          osc.stop(now + 0.4);
+        }
+      } catch (e) {}
+    }
+
+    /* =========================================================================
+       LOCAL STORAGE PERSISTENCE (OFFLINE-FIRST)
+       ========================================================================= */
+    function saveLocalState() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch (e) {}
+    }
+
+    function loadLocalState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          state = {
+            roomCode: parsed.roomCode || '',
+            staffName: parsed.staffName || 'Brandon',
+            loadedFiles: Array.isArray(parsed.loadedFiles) ? parsed.loadedFiles : [],
+            tickets: parsed.tickets && typeof parsed.tickets === 'object' ? parsed.tickets : {},
+            recentLogs: Array.isArray(parsed.recentLogs) ? parsed.recentLogs : [],
+            outbox: Array.isArray(parsed.outbox) ? parsed.outbox : []
+          };
+        }
+      } catch (e) {}
+      elSyncRoomInput.value = state.roomCode;
+      elStaffNameInput.value = state.staffName;
+    }
+
+    function getSupervisorPin() {
+      try {
+        const p = localStorage.getItem(PIN_KEY);
+        if (p && /^\d{4}$/.test(p)) return p;
+      } catch (e) {}
+      return DEFAULT_PIN;
+    }
+
+    function setSupervisorPin(newPin) {
+      try {
+        localStorage.setItem(PIN_KEY, newPin);
+      } catch (e) {}
+    }
+
+    /* =========================================================================
+       FIREBASE CLOUD SYNC INITIALIZATION & REAL-TIME LISTENERS
+       ========================================================================= */
+    async function initFirebase() {
+      try {
+        if (typeof __firebase_config === 'undefined' || !__firebase_config) {
+          updateSyncIndicator('offline', 'Offline Mode • Local Ready');
+          return;
+        }
+        const firebaseConfig = JSON.parse(__firebase_config);
+        const app = initializeApp(firebaseConfig);
+        db = getFirestore(app);
+        auth = getAuth(app);
+
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          const cred = await signInWithCustomToken(auth, __initial_auth_token);
+          currentUser = cred.user;
+        } else {
+          const cred = await signInAnonymously(auth);
+          currentUser = cred.user;
+        }
+
+        firebaseReady = Boolean(currentUser && db);
+        if (firebaseReady && state.roomCode) {
+          connectToSyncRoom(state.roomCode, false);
+        } else {
+          updateSyncIndicator('ready', 'Online Ready • Enter Sync Code');
+        }
+      } catch (err) {
+        firebaseReady = false;
+        updateSyncIndicator('offline', 'Offline Mode • Local Saved');
+      }
+    }
+
+    function updateSyncIndicator(mode, label) {
+      elSyncStatusLabel.textContent = label;
+      elSyncDot.className = 'w-2 h-2 rounded-full inline-block ' + (
+        mode === 'connected' ? 'bg-emerald-400 animate-pulse' :
+        mode === 'syncing' ? 'bg-sky-400 animate-ping' :
+        mode === 'ready' ? 'bg-sky-400' : 'bg-amber-400'
+      );
+    }
+
+    function connectToSyncRoom(roomCodeInput, announce = true) {
+      const cleanRoom = normalizeRoomCode(roomCodeInput);
+      const staff = elStaffNameInput.value.trim() || 'Gate Staff';
+      state.roomCode = cleanRoom;
+      state.staffName = staff;
+      saveLocalState();
+
+      if (unsubTickets) { unsubTickets(); unsubTickets = null; }
+      if (unsubScans) { unsubScans(); unsubScans = null; }
+
+      if (!cleanRoom) {
+        updateSyncIndicator(firebaseReady ? 'ready' : 'offline', firebaseReady ? 'Online Ready • No Room Joined' : 'Offline Mode');
+        if (announce) showToast('Enter an Event Sync Code first (e.g. BHC-2026)', 'warn');
+        return;
+      }
+
+      if (!firebaseReady || !currentUser) {
+        updateSyncIndicator('offline', `Room ${cleanRoom} (Queued Offline)`);
+        if (announce) showToast(`Saved Room ${cleanRoom}. Will auto-sync when online.`, 'info');
+        return;
+      }
+
+      updateSyncIndicator('syncing', `Connecting Room ${cleanRoom}...`);
+
+      // 1. Listen to Shared Ticket Registry for this Event Sync Code
+      const ticketsCol = collection(db, 'artifacts', appId, 'public', 'data', `gate_${cleanRoom}_tickets`);
+      unsubTickets = onSnapshot(ticketsCol, (snapshot) => {
+        let addedCount = 0;
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data();
+          if (!data || !data.code) return;
+          const code = String(data.code).trim().toUpperCase();
+          if (!state.tickets[code]) {
+            state.tickets[code] = {
+              code,
+              tier: data.tier || 'General Entry',
+              price: Number(data.price) || 0,
+              event: data.event || cleanRoom,
+              status: 'unused',
+              scannedAt: null,
+              scannedBy: null,
+              scannedAtIso: null
+            };
+            addedCount++;
+          }
+        });
+        if (addedCount > 0) {
+          saveLocalState();
+          renderUI();
+          showToast(`Synced ${addedCount} tickets from Room ${cleanRoom}`, 'success');
+        }
+        updateSyncIndicator('connected', `Room ${cleanRoom} • Live Sync (${state.staffName})`);
+      }, (err) => {
+        updateSyncIndicator('offline', `Room ${cleanRoom} • Offline Fallback`);
+      });
+
+      // 2. Listen to Shared Scan Check-Ins across all gates in this room
+      const scansCol = collection(db, 'artifacts', appId, 'public', 'data', `gate_${cleanRoom}_scans`);
+      unsubScans = onSnapshot(scansCol, (snapshot) => {
+        let updated = false;
+        snapshot.forEach((docSnap) => {
+          const scan = docSnap.data();
+          if (!scan || !scan.code) return;
+          const code = String(scan.code).trim().toUpperCase();
+          if (!state.tickets[code]) {
+            state.tickets[code] = {
+              code,
+              tier: scan.tier || 'General Entry',
+              price: Number(scan.price) || 0,
+              event: cleanRoom,
+              status: 'used',
+              scannedAt: scan.scannedAt || '',
+              scannedBy: scan.scannedBy || 'Remote Gate',
+              scannedAtIso: scan.scannedAtIso || ''
+            };
+            updated = true;
+          } else if (state.tickets[code].status !== 'used') {
+            state.tickets[code].status = 'used';
+            state.tickets[code].scannedAt = scan.scannedAt || '';
+            state.tickets[code].scannedBy = scan.scannedBy || 'Remote Gate';
+            state.tickets[code].scannedAtIso = scan.scannedAtIso || '';
+            updated = true;
+          }
+        });
+        if (updated) {
+          saveLocalState();
+          renderUI();
+        }
+        updateSyncIndicator('connected', `Room ${cleanRoom} • Live Sync (${state.staffName})`);
+      }, (err) => {
+        updateSyncIndicator('offline', `Room ${cleanRoom} • Offline Fallback`);
+      });
+
+      // Push any local tickets & queued outbox scans to cloud immediately
+      pushLocalTicketsToCloud();
+      flushOutboxToCloud();
+      if (announce) showToast(`Joined Room ${cleanRoom} as ${state.staffName}`, 'success');
+    }
+
+    async function pushLocalTicketsToCloud() {
+      if (!firebaseReady || !currentUser || !state.roomCode) return;
+      const ticketsList = Object.values(state.tickets);
+      if (ticketsList.length === 0) return;
+
+      for (const t of ticketsList) {
+        try {
+          const ref = doc(db, 'artifacts', appId, 'public', 'data', `gate_${state.roomCode}_tickets`, sanitizeDocId(t.code));
+          await setDoc(ref, {
+            code: t.code,
+            tier: t.tier,
+            price: t.price,
+            event: t.event || state.roomCode
+          }, { merge: true });
+        } catch (e) {
+          break;
+        }
+      }
+    }
+
+    async function flushOutboxToCloud() {
+      renderOutboxBadge();
+      if (!firebaseReady || !currentUser || !state.roomCode || state.outbox.length === 0) return;
+
+      const remaining = [];
+      for (const item of state.outbox) {
+        try {
+          const ref = doc(db, 'artifacts', appId, 'public', 'data', `gate_${state.roomCode}_scans`, sanitizeDocId(item.code));
+          await setDoc(ref, item, { merge: true });
+        } catch (e) {
+          remaining.push(item);
+        }
+      }
+      state.outbox = remaining;
+      saveLocalState();
+      renderOutboxBadge();
+    }
+
+    // Guaranteed 10-Minute Background Sync Sweep + Online Event Listener
+    setInterval(() => {
+      sweepSecondsLeft--;
+      if (sweepSecondsLeft <= 0) {
+        sweepSecondsLeft = 600;
+        if (state.roomCode) {
+          pushLocalTicketsToCloud();
+          flushOutboxToCloud();
+        }
+      }
+      const mins = String(Math.floor(sweepSecondsLeft / 60)).padStart(2, '0');
+      const secs = String(sweepSecondsLeft % 60).padStart(2, '0');
+      elSweepCountdown.textContent = `Auto-Sweep: ${mins}:${secs}`;
+    }, 1000);
+
+    window.addEventListener('online', () => {
+      if (state.roomCode) {
+        connectToSyncRoom(state.roomCode, false);
+        flushOutboxToCloud();
+      }
+    });
+
+    /* =========================================================================
+       MULTI-FILE JSON REGISTRY LOADING
+       ========================================================================= */
+    function parseTicketsFromJSON(parsed, fileName) {
+      let rawArray = [];
+      let defaultEvent = fileName.replace(/\.json$/i, '');
+      let defaultTier = '';
+      let defaultPrice = null;
+
+      if (Array.isArray(parsed)) {
+        rawArray = parsed;
+      } else if (parsed && typeof parsed === 'object') {
+        defaultEvent = parsed.event || parsed.eventName || parsed.title || defaultEvent;
+        defaultTier = parsed.tier || parsed.ticketTier || parsed.category || '';
+        if (typeof parsed.price === 'number') defaultPrice = parsed.price;
+        else if (typeof parsed.price === 'string') defaultPrice = extractPrice({ price: parsed.price });
+
+        if (Array.isArray(parsed.tickets)) rawArray = parsed.tickets;
+        else if (Array.isArray(parsed.items)) rawArray = parsed.items;
+        else if (Array.isArray(parsed.codes)) rawArray = parsed.codes;
+        else if (Array.isArray(parsed.data)) rawArray = parsed.data;
+      }
+
+      const normalized = [];
+      for (const entry of rawArray) {
+        if (typeof entry === 'string') {
+          const code = entry.trim().toUpperCase();
+          if (!code) continue;
+          normalized.push({
+            code,
+            tier: defaultTier || 'General Entry',
+            price: defaultPrice !== null ? defaultPrice : extractPrice({ tier: defaultTier }),
+            event: defaultEvent
+          });
+        } else if (entry && typeof entry === 'object') {
+          const rawCode = entry.code || entry.ticketCode || entry.id || entry.qr || entry.serial;
+          if (!rawCode) continue;
+          const code = String(rawCode).trim().toUpperCase();
+          const tier = entry.tier || entry.ticketTier || entry.type || entry.category || defaultTier || 'General Entry';
+          const price = defaultPrice !== null && entry.price === undefined
+            ? defaultPrice
+            : extractPrice({ ...entry, tier });
+          normalized.push({
+            code,
+            tier,
+            price,
+            event: entry.event || defaultEvent
+          });
+        }
+      }
+      return normalized;
+    }
+
+    async function handleRegistryUpload(e) {
+      const files = Array.from(e.target.files || []);
+      if (files.length === 0) return;
+
+      let newAdded = 0;
+      let skippedExisting = 0;
+
+      for (const file of files) {
+        try {
+          const text = await file.text();
+          const parsed = JSON.parse(text);
+          const list = parseTicketsFromJSON(parsed, file.name);
+
+          if (list.length === 0) {
+            showToast(`No valid ticket codes found in ${file.name}`, 'warn');
+            continue;
+          }
+
+          for (const item of list) {
+            if (!state.tickets[item.code]) {
+              state.tickets[item.code] = {
+                code: item.code,
+                tier: item.tier,
+                price: item.price,
+                event: item.event,
+                status: 'unused',
+                scannedAt: null,
+                scannedBy: null,
+                scannedAtIso: null
+              };
+              newAdded++;
+            } else {
+              skippedExisting++;
+            }
+          }
+
+          if (!state.loadedFiles.includes(file.name)) {
+            state.loadedFiles.push(file.name);
+          }
+        } catch (err) {
+          showToast(`Failed to read ${file.name}: invalid JSON`, 'error');
+        }
+      }
+
+      e.target.value = '';
+      saveLocalState();
+      renderUI();
+
+      if (newAdded > 0) {
+        showToast(`Loaded ${newAdded} new tickets${skippedExisting ? ` (${skippedExisting} already present)` : ''}!`, 'success');
+        pushLocalTicketsToCloud();
+      } else if (skippedExisting > 0) {
+        showToast(`All ${skippedExisting} tickets were already loaded.`, 'info');
+      }
+    }
+
+    /* =========================================================================
+       TICKET VERIFICATION, DUPLICATE PREVENTION & 2-SECOND COOLDOWN
+       ========================================================================= */
+    let scanCooldownUntil = 0;
+    let lastScannedCode = '';
+    let cooldownTimer = null;
+
+    function verifyTicketCode(rawInput) {
+      const code = String(rawInput || '').trim().toUpperCase();
+      if (!code) return;
+
+      const nowMs = Date.now();
+      // 2-second auto-reset cooldown after bad/duplicate scans (or repeated frame of same code)
+      if (nowMs < scanCooldownUntil && code === lastScannedCode) {
+        return;
+      }
+
+      const activeStaff = elStaffNameInput.value.trim() || state.staffName || 'Gate Staff';
+      state.staffName = activeStaff;
+
+      const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      const isoStr = new Date().toISOString();
+      const ticket = state.tickets[code];
+
+      // CASE 1: FAKE / NOT IN REGISTRY
+      if (!ticket) {
+        lastScannedCode = code;
+        scanCooldownUntil = nowMs + 2000;
+        playTone('invalid');
+        triggerScreenFlash('invalid');
+
+        setFeedbackBanner(
+          'invalid',
+          'INVALID / FAKE TICKET',
+          'NOT IN REGISTRY',
+          `Code "${code}" does not match any valid ticket.`,
+          code,
+          'Unrecognized',
+          activeStaff
+        );
+
+        recordRecentLog({
+          code,
+          result: 'invalid',
+          tier: 'Fake / Unrecognized',
+          amount: 0,
+          staff: activeStaff,
+          time: timeStr
+        });
+
+        scheduleAutoResetBanner();
+        return;
+      }
+
+      // CASE 2: ALREADY USED (DUPLICATE / PASS-BACK ATTEMPT)
+      if (ticket.status === 'used') {
+        lastScannedCode = code;
+        scanCooldownUntil = nowMs + 2000;
+        playTone('used');
+        triggerScreenFlash('used');
+
+        const prevTime = ticket.scannedAt || 'earlier';
+        const prevStaff = ticket.scannedBy || 'another gate';
+
+        setFeedbackBanner(
+          'used',
+          'ALREADY USED',
+          'DUPLICATE ENTRY BLOCKED',
+          `Already scanned at ${prevTime} by ${prevStaff}.`,
+          code,
+          `${ticket.tier} (${formatMoney(ticket.price)})`,
+          `First: ${prevStaff}`
+        );
+
+        recordRecentLog({
+          code,
+          result: 'used',
+          tier: `${ticket.tier} (Used @ ${prevTime} by ${prevStaff})`,
+          amount: 0,
+          staff: activeStaff,
+          time: timeStr
+        });
+
+        scheduleAutoResetBanner();
+        return;
+      }
+
+      // CASE 3: VALID ENTRY
+      lastScannedCode = code;
+      scanCooldownUntil = nowMs + 1600;
+      ticket.status = 'used';
+      ticket.scannedAt = timeStr;
+      ticket.scannedBy = activeStaff;
+      ticket.scannedAtIso = isoStr;
+
+      playTone('valid');
+      triggerScreenFlash('valid');
+
+      const totals = computeTotals();
+      const tallyText = `${totals.enteredCount} Entered • Total: ${formatMoney(totals.totalCash)}`;
+
+      setFeedbackBanner(
+        'valid',
+        'VALID ENTRY',
+        `${ticket.tier.toUpperCase()} — ${formatMoney(ticket.price)}`,
+        `Welcome! Running Total: ${tallyText}`,
+        code,
+        `${ticket.tier} (${formatMoney(ticket.price)})`,
+        activeStaff
+      );
+
+      recordRecentLog({
+        code,
+        result: 'valid',
+        tier: ticket.tier,
+        amount: ticket.price,
+        staff: activeStaff,
+        time: timeStr
+      });
+
+      // Queue for Cloud Sync
+      if (state.roomCode) {
+        state.outbox.push({
+          code: ticket.code,
+          tier: ticket.tier,
+          price: ticket.price,
+          scannedAt: timeStr,
+          scannedBy: activeStaff,
+          scannedAtIso: isoStr
+        });
+      }
+
+      saveLocalState();
+      renderUI();
+      flushOutboxToCloud();
+    }
+
+    function setFeedbackBanner(type, badge, title, detail, code, tierText, staffText) {
+      if (cooldownTimer) {
+        clearTimeout(cooldownTimer);
+        cooldownTimer = null;
+      }
+
+      elResultBanner.className = 'rounded-xl border-2 p-3 text-center transition-colors ' + (
+        type === 'valid' ? 'bg-emerald-950/90 border-emerald-400 text-emerald-100' :
+        type === 'used' ? 'bg-amber-950/90 border-amber-400 text-amber-100' :
+        'bg-rose-950/90 border-rose-400 text-rose-100'
+      );
+
+      elResultBadge.className = 'px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider text-white ' + (
+        type === 'valid' ? 'bg-emerald-600' :
+        type === 'used' ? 'bg-amber-600' : 'bg-rose-600'
+      );
+
+      elResultBadge.textContent = badge;
+      elResultTitle.textContent = title;
+      elResultDetail.textContent = detail;
+
+      elMetaCode.textContent = code;
+      elMetaTier.textContent = tierText;
+      elMetaStaff.textContent = staffText;
+      elResultMeta.classList.remove('hidden');
+    }
+
+    function scheduleAutoResetBanner() {
+      if (cooldownTimer) clearTimeout(cooldownTimer);
+      cooldownTimer = setTimeout(() => {
+        elResultBanner.className = 'rounded-xl border-2 border-slate-700 bg-slate-800/90 p-3 text-center transition-colors';
+        elResultBadge.className = 'px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-slate-700 text-slate-200';
+        elResultBadge.textContent = 'READY';
+        elResultTitle.textContent = 'SCAN NEXT TICKET';
+        elResultDetail.textContent = 'Camera and manual entry ready for the next student.';
+        elResultMeta.classList.add('hidden');
+      }, 2000);
+    }
+
+    function recordRecentLog(entry) {
+      state.recentLogs.unshift(entry);
+      if (state.recentLogs.length > 100) {
+        state.recentLogs = state.recentLogs.slice(0, 100);
+      }
+      saveLocalState();
+      renderRecentActivity();
+    }
+
+    /* =========================================================================
+       LIVE TOTALS, PER-TIER BREAKDOWN & PER-STAFF RECONCILIATION
+       ========================================================================= */
+    function computeTotals() {
+      const allTickets = Object.values(state.tickets);
+      const totalTickets = allTickets.length;
+      let enteredCount = 0;
+      let totalCash = 0;
+      let maxCash = 0;
+
+      const byTier = {};
+      const byStaff = {};
+
+      for (const t of allTickets) {
+        const price = Number(t.price) || 0;
+        const tierKey = t.tier || 'General Entry';
+        maxCash += price;
+
+        if (!byTier[tierKey]) {
+          byTier[tierKey] = {
+            tier: tierKey,
+            unitPrice: price,
+            totalTickets: 0,
+            enteredCount: 0,
+            collectedCash: 0
+          };
+        }
+        byTier[tierKey].totalTickets++;
+
+        if (t.status === 'used') {
+          enteredCount++;
+          totalCash += price;
+          byTier[tierKey].enteredCount++;
+          byTier[tierKey].collectedCash += price;
+
+          const staffKey = (t.scannedBy || 'Unassigned').trim();
+          if (!byStaff[staffKey]) {
+            byStaff[staffKey] = {
+              staff: staffKey,
+              enteredCount: 0,
+              collectedCash: 0,
+              tiers: {}
+            };
+          }
+          byStaff[staffKey].enteredCount++;
+          byStaff[staffKey].collectedCash += price;
+          if (!byStaff[staffKey].tiers[tierKey]) {
+            byStaff[staffKey].tiers[tierKey] = { count: 0, cash: 0 };
+          }
+          byStaff[staffKey].tiers[tierKey].count++;
+          byStaff[staffKey].tiers[tierKey].cash += price;
+        }
+      }
+
+      return {
+        totalTickets,
+        enteredCount,
+        remainingCount: Math.max(0, totalTickets - enteredCount),
+        totalCash,
+        maxCash,
+        byTier,
+        byStaff
+      };
+    }
+
+    function renderUI() {
+      const totals = computeTotals();
+
+      // Header Badge
+      elHeaderTicketBadge.textContent = `${totals.totalTickets} tickets`;
+      elHeaderTicketBadge.className = totals.totalTickets > 0
+        ? 'text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shrink-0'
+        : 'text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0';
+
+      // Top 3 Counters
+      elStatEntered.textContent = totals.enteredCount;
+      elStatTotalTickets.textContent = `of ${totals.totalTickets} tickets`;
+      elStatRemaining.textContent = totals.remainingCount;
+      elStatTotalCash.textContent = formatMoney(totals.totalCash);
+      elStatMaxCash.textContent = `of ${formatMoney(totals.maxCash)} max`;
+
+      // Running Tally Pill inside Scan Banner
+      elResultTallyPill.textContent = `${totals.enteredCount} Entered • Total: ${formatMoney(totals.totalCash)}`;
+
+      // Loaded Files Info
+      if (state.loadedFiles.length > 0) {
+        elLoadedFilesLabel.textContent = `${state.loadedFiles.join(' + ')} (${totals.totalTickets} tickets)`;
+      } else if (totals.totalTickets > 0) {
+        elLoadedFilesLabel.textContent = `Synced from Cloud Room (${totals.totalTickets} tickets)`;
+      } else {
+        elLoadedFilesLabel.textContent = 'No registry files loaded';
+      }
+
+      renderOutboxBadge();
+
+      // Cash Tally by Ticket Tier
+      const tierEntries = Object.values(totals.byTier);
+      if (tierEntries.length > 0) {
+        elTierCardSection.classList.remove('hidden');
+        elTierCardSummary.textContent = `${totals.enteredCount} Entered • ${formatMoney(totals.totalCash)}`;
+        elTierBreakdownGrid.innerHTML = tierEntries.map(t => `
+          <div class="bg-slate-800/90 border border-slate-700 border-l-4 border-l-emerald-400 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <p class="text-xs font-extrabold text-white truncate">${escapeHTML(t.tier)}</p>
+              <p class="text-[11px] text-slate-400 font-semibold">${t.enteredCount} / ${t.totalTickets} entered (${formatMoney(t.unitPrice)} ea)</p>
+            </div>
+            <span class="px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-mono text-xs font-black shrink-0">
+              ${formatMoney(t.collectedCash)}
+            </span>
+          </div>
+        `).join('');
+      } else {
+        elTierCardSection.classList.add('hidden');
+      }
+
+      // Cash & Entry Tally by Staff / Gate
+      const staffEntries = Object.values(totals.byStaff);
+      if (staffEntries.length > 0) {
+        elStaffCardSection.classList.remove('hidden');
+        elStaffBreakdownGrid.innerHTML = staffEntries.map(s => {
+          const tierDetails = Object.entries(s.tiers)
+            .map(([tName, info]) => `${info.count} × ${tName} (${formatMoney(info.cash)})`)
+            .join(' • ');
+          return `
+            <div class="bg-slate-800/90 border border-slate-700 border-l-4 border-l-sky-400 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <p class="text-xs font-extrabold text-white truncate">${escapeHTML(s.staff)}</p>
+                <p class="text-[11px] text-slate-300 font-semibold">${s.enteredCount} tickets scanned</p>
+                <p class="text-[10px] text-slate-400 truncate mt-0.5">${escapeHTML(tierDetails)}</p>
+              </div>
+              <span class="px-2.5 py-1 rounded-full bg-sky-500/20 border border-sky-400/40 text-sky-300 font-mono text-xs font-black shrink-0">
+                ${formatMoney(s.collectedCash)}
+              </span>
+            </div>
+          `;
+        }).join('');
+      } else {
+        elStaffCardSection.classList.add('hidden');
+      }
+
+      renderRecentActivity();
+    }
+
+    function renderOutboxBadge() {
+      elOutboxBadge.textContent = `Queue: ${state.outbox.length}`;
+      elOutboxBadge.className = state.outbox.length > 0
+        ? 'font-mono text-amber-300 font-extrabold shrink-0'
+        : 'font-mono text-slate-400 shrink-0';
+    }
+
+    function renderRecentActivity() {
+      const slice = state.recentLogs.slice(0, 8);
+      if (slice.length === 0) {
+        elRecentActivityList.innerHTML = `<li class="text-center text-xs text-slate-500 italic py-2">No scans recorded yet.</li>`;
+        return;
+      }
+
+      elRecentActivityList.innerHTML = slice.map(item => {
+        const borderClass =
+          item.result === 'valid' ? 'border-l-emerald-400' :
+          item.result === 'used' ? 'border-l-amber-400' :
+          item.result === 'audit' ? 'border-l-sky-400' : 'border-l-rose-400';
+
+        const badgeClass =
+          item.result === 'valid' ? 'bg-emerald-500/20 text-emerald-300' :
+          item.result === 'used' ? 'bg-amber-500/20 text-amber-300' :
+          item.result === 'audit' ? 'bg-sky-500/20 text-sky-300' : 'bg-rose-500/20 text-rose-300';
+
+        const badgeText =
+          item.result === 'valid' ? `VALID +${formatMoney(item.amount)}` :
+          item.result === 'used' ? 'USED' :
+          item.result === 'audit' ? 'AUDIT' : 'INVALID';
+
+        return `
+          <li class="bg-slate-800/80 border border-slate-700/80 border-l-4 ${borderClass} rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs">
+            <div class="min-w-0">
+              <span class="font-mono font-extrabold text-white">${escapeHTML(item.code)}</span>
+              <span class="text-[11px] text-slate-400 block truncate">${escapeHTML(item.tier)} • ${escapeHTML(item.staff || '')}</span>
+            </div>
+            <div class="text-right shrink-0">
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-black ${badgeClass}">${badgeText}</span>
+              <span class="block font-mono text-[10px] text-slate-400 mt-0.5">${escapeHTML(item.time)}</span>
+            </div>
+          </li>
+        `;
+      }).join('');
+    }
+
+    /* =========================================================================
+       LIVE CAMERA QR SCANNING (BarcodeDetector + jsQR Fallback) + PHOTO UPLOAD
+       ========================================================================= */
+    let mediaStream = null;
+    let scanLoopActive = false;
+    let facingMode = 'environment';
+    let nativeDetector = null;
+
+    if ('BarcodeDetector' in window) {
+      try {
+        nativeDetector = new window.BarcodeDetector({ formats: ['qr_code'] });
+      } catch (e) {
+        nativeDetector = null;
+      }
+    }
+
+    async function startCamera() {
+      unlockAudio();
+      stopCamera(false);
+
+      try {
+        mediaStream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: facingMode },
+            width: { ideal: 1280 },
+            height: { ideal: 720 }
+          },
+          audio: false
+        });
+
+        elVideo.srcObject = mediaStream;
+        await elVideo.play();
+
+        elVideo.classList.remove('hidden');
+        elViewfinder.classList.remove('hidden');
+        elCameraPlaceholder.classList.add('hidden');
+        btnStartCamera.classList.add('hidden');
+        btnStopCamera.classList.remove('hidden');
+        btnSwitchCamera.classList.remove('hidden');
+
+        scanLoopActive = true;
+        requestAnimationFrame(scanVideoFrame);
+      } catch (err) {
+        showToast('Camera unavailable or permission denied. Use manual entry or QR Photo.', 'error');
+      }
+    }
+
+    function stopCamera(resetUI = true) {
+      scanLoopActive = false;
+      if (mediaStream) {
+        mediaStream.getTracks().forEach(t => t.stop());
+        mediaStream = null;
+      }
+      if (resetUI) {
+        elVideo.classList.add('hidden');
+        elViewfinder.classList.add('hidden');
+        elCameraPlaceholder.classList.remove('hidden');
+        btnStartCamera.classList.remove('hidden');
+        btnStopCamera.classList.add('hidden');
+        btnSwitchCamera.classList.add('hidden');
+      }
+    }
+
+    async function switchCamera() {
+      facingMode = facingMode === 'environment' ? 'user' : 'environment';
+      await startCamera();
+    }
+
+    async function scanVideoFrame() {
+      if (!scanLoopActive || !elVideo || elVideo.readyState < 2) {
+        if (scanLoopActive) requestAnimationFrame(scanVideoFrame);
+        return;
+      }
+
+      try {
+        // 1. Try native hardware-accelerated BarcodeDetector first
+        if (nativeDetector) {
+          const barcodes = await nativeDetector.detect(elVideo);
+          if (barcodes && barcodes.length > 0 && barcodes[0].rawValue) {
+            verifyTicketCode(barcodes[0].rawValue);
+          }
+        } else if (typeof window.jsQR === 'function') {
+          // 2. Fallback to jsQR canvas frame decoding
+          const vw = elVideo.videoWidth;
+          const vh = elVideo.videoHeight;
+          if (vw > 0 && vh > 0) {
+            const scale = Math.min(1, 640 / Math.max(vw, vh));
+            elCanvas.width = Math.floor(vw * scale);
+            elCanvas.height = Math.floor(vh * scale);
+            const ctx = elCanvas.getContext('2d', { willReadFrequently: true });
+            ctx.drawImage(elVideo, 0, 0, elCanvas.width, elCanvas.height);
+            const imgData = ctx.getImageData(0, 0, elCanvas.width, elCanvas.height);
+            const codeObj = window.jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: 'dontInvert' });
+            if (codeObj && codeObj.data) {
+              verifyTicketCode(codeObj.data);
+            }
+          }
+        }
+      } catch (e) {}
+
+      if (scanLoopActive) {
+        setTimeout(() => requestAnimationFrame(scanVideoFrame), 140);
+      }
+    }
+
+    async function handleQRPhotoUpload(e) {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      unlockAudio();
+
+      try {
+        const img = new Image();
+        const url = URL.createObjectURL(file);
+        await new Promise((resolve, reject) => {
+          img.onload = resolve;
+          img.onerror = reject;
+          img.src = url;
+        });
+
+        elCanvas.width = img.width;
+        elCanvas.height = img.height;
+        const ctx = elCanvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        URL.revokeObjectURL(url);
+
+        let detected = null;
+        if (nativeDetector) {
+          const res = await nativeDetector.detect(elCanvas);
+          if (res && res.length > 0) detected = res[0].rawValue;
+        }
+        if (!detected && typeof window.jsQR === 'function') {
+          const imgData = ctx.getImageData(0, 0, elCanvas.width, elCanvas.height);
+          const qr = window.jsQR(imgData.data, imgData.width, imgData.height);
+          if (qr) detected = qr.data;
+        }
+
+        if (detected) {
+          verifyTicketCode(detected);
+        } else {
+          showToast('No QR code detected in that photo.', 'warn');
+        }
+      } catch (err) {
+        showToast('Could not read QR image.', 'error');
+      }
+      e.target.value = '';
+    }
+
+    /* =========================================================================
+       SUPERVISOR PIN MODAL (PROTECTED RESET & CLEAR ALL)
+       ========================================================================= */
+    let activePinAction = null;
+    let changePinMode = false;
+
+    const elPinModal = document.getElementById('pin-modal');
+    const elPinTitle = document.getElementById('pin-modal-title');
+    const elPinDesc = document.getElementById('pin-modal-desc');
+    const elPinInput = document.getElementById('pin-input');
+    const elNewPinGroup = document.getElementById('new-pin-group');
+    const elNewPinInput = document.getElementById('new-pin-input');
+    const elPinError = document.getElementById('pin-error-text');
+    const btnTogglePinMode = document.getElementById('toggle-pin-mode-btn');
+
+    function openPinModal(action) {
+      unlockAudio();
+      activePinAction = action;
+      changePinMode = false;
+      elPinInput.value = '';
+      elNewPinInput.value = '';
+      elPinError.classList.add('hidden');
+      elNewPinGroup.classList.add('hidden');
+      elNewPinGroup.classList.remove('flex');
+      btnTogglePinMode.textContent = 'Change PIN';
+
+      if (action === 'reset') {
+        elPinTitle.textContent = 'Reset Scan History (PIN)';
+        elPinDesc.innerHTML = 'Enter the 4-digit Supervisor PIN to reset all ticket check-ins back to <strong>Unused</strong>. Setup default: <strong class="font-mono text-white">2026</strong>.';
+      } else {
+        elPinTitle.textContent = 'Clear All Data (PIN)';
+        elPinDesc.innerHTML = 'Enter the 4-digit Supervisor PIN to wipe all loaded registries and scan totals. Setup default: <strong class="font-mono text-white">2026</strong>.';
+      }
+
+      elPinModal.classList.remove('hidden');
+      setTimeout(() => elPinInput.focus(), 50);
+    }
+
+    function closePinModal() {
+      elPinModal.classList.add('hidden');
+      activePinAction = null;
+      changePinMode = false;
+    }
+
+    async function handlePinConfirm() {
+      const entered = elPinInput.value.trim();
+      const validPin = getSupervisorPin();
+      const staff = elStaffNameInput.value.trim() || state.staffName || 'Gate Staff';
+      const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+      if (entered !== validPin) {
+        elPinError.textContent = 'Wrong PIN! Attempt logged in audit trail.';
+        elPinError.classList.remove('hidden');
+        playTone('invalid');
+        triggerScreenFlash('invalid');
+        recordRecentLog({
+          code: 'FAILED PIN ATTEMPT',
+          result: 'invalid',
+          tier: `Blocked ${changePinMode ? 'Change PIN' : activePinAction}`,
+          amount: 0,
+          staff,
+          time: timeStr
+        });
+        elPinInput.value = '';
+        elPinInput.focus();
+        return;
+      }
+
+      if (changePinMode) {
+        const nextPin = elNewPinInput.value.trim();
+        if (!/^\d{4}$/.test(nextPin)) {
+          elPinError.textContent = 'New PIN must be exactly 4 digits.';
+          elPinError.classList.remove('hidden');
+          elNewPinInput.focus();
+          return;
+        }
+        setSupervisorPin(nextPin);
+        recordRecentLog({
+          code: 'SUPERVISOR PIN CHANGED',
+          result: 'audit',
+          tier: 'Supervisor updated 4-digit PIN',
+          amount: 0,
+          staff,
+          time: timeStr
+        });
+        closePinModal();
+        showToast('Supervisor PIN updated!', 'success');
+        return;
+      }
+
+      if (activePinAction === 'reset') {
+        Object.values(state.tickets).forEach(t => {
+          t.status = 'unused';
+          t.scannedAt = null;
+          t.scannedBy = null;
+          t.scannedAtIso = null;
+        });
+        state.outbox = [];
+        if (firebaseReady && currentUser && state.roomCode) {
+          try {
+            const scansCol = collection(db, 'artifacts', appId, 'public', 'data', `gate_${state.roomCode}_scans`);
+            const snap = await getDocs(scansCol);
+            for (const d of snap.docs) {
+              await deleteDoc(d.ref);
+            }
+          } catch (e) {}
+        }
+        recordRecentLog({
+          code: 'SUPERVISOR RESET',
+          result: 'audit',
+          tier: 'All check-ins reset to Unused',
+          amount: 0,
+          staff,
+          time: timeStr
+        });
+        saveLocalState();
+        renderUI();
+        closePinModal();
+        showToast('Scan history reset! All tickets are Unused.', 'success');
+      } else if (activePinAction === 'clear') {
+        if (firebaseReady && currentUser && state.roomCode) {
+          try {
+            const ticketsCol = collection(db, 'artifacts', appId, 'public', 'data', `gate_${state.roomCode}_tickets`);
+            const scansCol = collection(db, 'artifacts', appId, 'public', 'data', `gate_${state.roomCode}_scans`);
+            const [tSnap, sSnap] = await Promise.all([getDocs(ticketsCol), getDocs(scansCol)]);
+            for (const d of tSnap.docs) await deleteDoc(d.ref);
+            for (const d of sSnap.docs) await deleteDoc(d.ref);
+          } catch (e) {}
+        }
+        state.loadedFiles = [];
+        state.tickets = {};
+        state.recentLogs = [];
+        state.outbox = [];
+        saveLocalState();
+        renderUI();
+        closePinModal();
+        showToast('All registries and logs cleared.', 'info');
+      }
+    }
+
+    /* =========================================================================
+       EXPORT RECONCILIATION JSON REPORT
+       ========================================================================= */
+    function exportScanLogJSON() {
+      const totals = computeTotals();
+      const report = {
+        exportedAt: new Date().toISOString(),
+        eventSyncRoom: state.roomCode || 'OFFLINE_SINGLE_DEVICE',
+        exportedByStaff: elStaffNameInput.value.trim() || state.staffName || 'Gate Staff',
+        loadedRegistryFiles: state.loadedFiles,
+        summary: {
+          totalTicketsLoaded: totals.totalTickets,
+          totalEntered: totals.enteredCount,
+          totalRemaining: totals.remainingCount,
+          totalCashCollected: Number(totals.totalCash.toFixed(2)),
+          maxPossibleCash: Number(totals.maxCash.toFixed(2)),
+          byTier: totals.byTier,
+          byStaff: totals.byStaff
+        },
+        checkedInTickets: Object.values(state.tickets).filter(t => t.status === 'used'),
+        recentAuditAndScanLog: state.recentLogs
+      };
+
+      const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+      a.href = url;
+      a.download = `gate_reconciliation_${state.roomCode || 'local'}_${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast('Reconciliation Scan Log exported!', 'success');
+    }
+
+    /* =========================================================================
+       EVENT BINDINGS & BOOT
+       ========================================================================= */
+    btnStartCamera.addEventListener('click', startCamera);
+    btnStopCamera.addEventListener('click', () => stopCamera(true));
+    btnSwitchCamera.addEventListener('click', switchCamera);
+    document.getElementById('qr-photo-input').addEventListener('change', handleQRPhotoUpload);
+
+    document.getElementById('manual-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      unlockAudio();
+      const input = document.getElementById('manual-code-input');
+      const val = input.value.trim();
+      if (!val) return;
+      verifyTicketCode(val);
+      input.value = '';
+      input.focus();
+    });
+
+    document.getElementById('join-room-btn').addEventListener('click', () => {
+      unlockAudio();
+      connectToSyncRoom(elSyncRoomInput.value, true);
+    });
+
+    elStaffNameInput.addEventListener('change', () => {
+      state.staffName = elStaffNameInput.value.trim() || 'Gate Staff';
+      saveLocalState();
+    });
+
+    document.getElementById('registry-file-input').addEventListener('change', handleRegistryUpload);
+    document.getElementById('export-log-btn').addEventListener('click', exportScanLogJSON);
+
+    document.getElementById('reset-scans-btn').addEventListener('click', () => openPinModal('reset'));
+    document.getElementById('clear-all-btn').addEventListener('click', () => openPinModal('clear'));
+    document.getElementById('cancel-pin-btn').addEventListener('click', closePinModal);
+    document.getElementById('confirm-pin-btn').addEventListener('click', handlePinConfirm);
+
+    btnTogglePinMode.addEventListener('click', () => {
+      changePinMode = !changePinMode;
+      elPinError.classList.add('hidden');
+      if (changePinMode) {
+        elPinTitle.textContent = 'Change Supervisor PIN';
+        elPinDesc.textContent = 'Enter your current 4-digit PIN, then enter your new 4-digit PIN.';
+        elNewPinGroup.classList.remove('hidden');
+        elNewPinGroup.classList.add('flex');
+        btnTogglePinMode.textContent = 'Back';
+      } else {
+        openPinModal(activePinAction || 'reset');
+      }
+    });
+
+    elPinInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); handlePinConfirm(); }
+    });
+    elNewPinInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); handlePinConfirm(); }
+    });
+
+    window.addEventListener('beforeunload', () => stopCamera(false));
+
+    // Initialize App
+    loadLocalState();
+    renderUI();
+    initFirebase();
+  </script>
+</body>
+</html>
